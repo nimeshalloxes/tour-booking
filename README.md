@@ -9,14 +9,15 @@ A lightweight WordPress plugin that adds tour-booking-specific controls to WooCo
 - Mandatory room type selection (when enabled):
   - Shared Room (included in base price)
   - Single Room (adds a fixed supplement per traveler)
-- Room type and booking mode visibility in:
-  - Cart and checkout
-  - Order line item meta (emails + admin order details)
 - Tour schedule and capacity fields:
   - Tour Start Date
   - Tour End Date
   - Accommodate Persons (max travelers)
+- Participant collection flow:
+  - Select number of participants on the product page
+  - Enter each participant's name, email, phone, and age during checkout
 - Capacity validation on add-to-cart so bookings cannot exceed maximum travelers.
+- Room type, booking mode, tour schedule, participant count, and participant details are saved in WooCommerce order data.
 
 ## Install
 
@@ -34,4 +35,4 @@ In **Products > Edit Product > General**:
 - Set **Tour Start Date** and **Tour End Date**.
 - Set **Accommodate Persons (Max)** to cap travelers.
 
-On the product page, users must choose room type before adding to cart when room selection is enabled.
+On the product page, users must choose room type (if enabled) and the number of participants before adding to cart. At checkout, participant details are required for each traveler.

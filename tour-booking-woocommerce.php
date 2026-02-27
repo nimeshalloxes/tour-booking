@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Tour Booking for WooCommerce
- * Description: Adds tour-focused booking controls, booking modes, and mandatory room selection to WooCommerce products.
- * Version: 0.2.0
+ * Description: Adds tour-focused booking controls, booking modes, room selection, and participant details to WooCommerce products.
+ * Version: 0.3.0
  * Author: Codex
  * Requires Plugins: woocommerce
  */
@@ -23,6 +23,7 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
 
         private const CART_ROOM_TYPE_KEY = 'tbw_room_type';
         private const CART_BOOKING_MODE_KEY = 'tbw_booking_mode';
+        private const CART_PARTICIPANT_COUNT_KEY = 'tbw_participant_count';
 
         public function __construct()
         {
@@ -39,12 +40,15 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
             add_action('woocommerce_admin_process_product_object', [$this, 'save_product_fields']);
 
             add_action('woocommerce_before_add_to_cart_button', [$this, 'render_room_selection_ui']);
+            add_action('woocommerce_before_add_to_cart_button', [$this, 'render_participant_count_ui']);
             add_filter('woocommerce_add_to_cart_validation', [$this, 'validate_room_selection'], 10, 3);
             add_filter('woocommerce_add_to_cart_validation', [$this, 'validate_person_capacity'], 20, 3);
             add_filter('woocommerce_add_cart_item_data', [$this, 'add_cart_item_data'], 10, 3);
             add_filter('woocommerce_get_item_data', [$this, 'render_cart_item_data'], 10, 2);
             add_action('woocommerce_before_calculate_totals', [$this, 'apply_single_room_supplement']);
 
+            add_action('woocommerce_before_order_notes', [$this, 'render_checkout_participant_fields']);
+            add_action('woocommerce_after_checkout_validation', [$this, 'validate_checkout_participant_fields'], 10, 2);
             add_action('woocommerce_checkout_create_order_line_item', [$this, 'store_order_item_meta'], 10, 4);
         }
 
@@ -149,11 +153,7 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
         {
             global $product;
 
-            if (! $product instanceof WC_Product) {
-                return;
-            }
-
-            if (! $this->is_room_selection_enabled($product->get_id())) {
+            if (! $product instanceof WC_Product || ! $this->is_room_selection_enabled($product->get_id())) {
                 return;
             }
 
@@ -179,6 +179,33 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
             echo '</div>';
         }
 
+        public function render_participant_count_ui(): void
+        {
+            global $product;
+
+            if (! $product instanceof WC_Product) {
+                return;
+            }
+
+            $max_persons = (int) $product->get_meta(self::META_MAX_PERSONS, true);
+            if ($max_persons <= 0) {
+                return;
+            }
+
+            $selected = isset($_POST[self::CART_PARTICIPANT_COUNT_KEY]) ? absint(wp_unslash($_POST[self::CART_PARTICIPANT_COUNT_KEY])) : 1;
+            $selected = max(1, min($max_persons, $selected));
+
+            echo '<div class="tbw-participant-count">';
+            echo '<h4>' . esc_html__('Number of Participants', 'tbw') . '</h4>';
+            printf(
+                '<input type="number" name="%1$s" min="1" max="%2$d" step="1" value="%3$d" required />',
+                esc_attr(self::CART_PARTICIPANT_COUNT_KEY),
+                $max_persons,
+                $selected
+            );
+            echo '</div>';
+        }
+
         public function validate_room_selection(bool $passed, int $product_id, int $quantity): bool
         {
             if (! $this->is_room_selection_enabled($product_id)) {
@@ -188,6 +215,41 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
             $room_type = isset($_POST[self::CART_ROOM_TYPE_KEY]) ? sanitize_text_field(wp_unslash($_POST[self::CART_ROOM_TYPE_KEY])) : '';
             if (! in_array($room_type, ['shared', 'single'], true)) {
                 wc_add_notice(__('Please choose a room type before adding this tour to your booking.', 'tbw'), 'error');
+
+                return false;
+            }
+
+            return $passed;
+        }
+
+        public function validate_person_capacity(bool $passed, int $product_id, int $quantity): bool
+        {
+            $product = wc_get_product($product_id);
+            if (! $product instanceof WC_Product) {
+                return $passed;
+            }
+
+            $max_persons = (int) $product->get_meta(self::META_MAX_PERSONS, true);
+            if ($max_persons <= 0) {
+                return $passed;
+            }
+
+            $participant_count = isset($_POST[self::CART_PARTICIPANT_COUNT_KEY]) ? absint(wp_unslash($_POST[self::CART_PARTICIPANT_COUNT_KEY])) : 0;
+
+            if ($participant_count < 1) {
+                wc_add_notice(__('Please enter the number of participants for this tour.', 'tbw'), 'error');
+
+                return false;
+            }
+
+            if ($participant_count > $max_persons) {
+                wc_add_notice(
+                    sprintf(
+                        __('Only %d travelers can be accommodated for this tour.', 'tbw'),
+                        $max_persons
+                    ),
+                    'error'
+                );
 
                 return false;
             }
@@ -228,6 +290,17 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
                 if (in_array($room_type, ['shared', 'single'], true)) {
                     $cart_item_data[self::CART_ROOM_TYPE_KEY] = $room_type;
                 }
+            }
+
+            if ($max_persons > 0) {
+                $participant_count = isset($_POST[self::CART_PARTICIPANT_COUNT_KEY]) ? absint(wp_unslash($_POST[self::CART_PARTICIPANT_COUNT_KEY])) : 0;
+                if ($participant_count > 0) {
+                    $cart_item_data[self::CART_PARTICIPANT_COUNT_KEY] = min($participant_count, $max_persons);
+                }
+            }
+
+            if (! isset($cart_item_data[self::CART_PARTICIPANT_COUNT_KEY])) {
+                $cart_item_data[self::CART_PARTICIPANT_COUNT_KEY] = 1;
             }
 
             return $cart_item_data;
@@ -271,10 +344,10 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
                 ];
             }
 
-            if (isset($cart_item['tbw_max_persons'])) {
+            if (isset($cart_item[self::CART_PARTICIPANT_COUNT_KEY])) {
                 $item_data[] = [
-                    'name' => __('Accommodate Persons (Max)', 'tbw'),
-                    'value' => (string) absint($cart_item['tbw_max_persons']),
+                    'name' => __('Participants', 'tbw'),
+                    'value' => (string) absint($cart_item[self::CART_PARTICIPANT_COUNT_KEY]),
                 ];
             }
 
@@ -302,8 +375,116 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
                     continue;
                 }
 
+                $participant_count = isset($cart_item[self::CART_PARTICIPANT_COUNT_KEY]) ? max(1, absint($cart_item[self::CART_PARTICIPANT_COUNT_KEY])) : 1;
                 $base_price = (float) $product->get_price('edit');
-                $product->set_price($base_price + $supplement);
+                $product->set_price($base_price + ($supplement * $participant_count));
+            }
+        }
+
+        public function render_checkout_participant_fields(WC_Checkout $checkout): void
+        {
+            if (! WC()->cart instanceof WC_Cart) {
+                return;
+            }
+
+            echo '<div id="tbw-participant-details"><h3>' . esc_html__('Tour Participant Details', 'tbw') . '</h3>';
+
+            foreach (WC()->cart->get_cart() as $cart_item_key => $cart_item) {
+                $participant_count = isset($cart_item[self::CART_PARTICIPANT_COUNT_KEY]) ? absint($cart_item[self::CART_PARTICIPANT_COUNT_KEY]) : 0;
+                if ($participant_count < 1) {
+                    continue;
+                }
+
+                $product_name = isset($cart_item['data']) && $cart_item['data'] instanceof WC_Product ? $cart_item['data']->get_name() : __('Tour', 'tbw');
+                echo '<h4>' . esc_html(sprintf(__('%s - Participants', 'tbw'), $product_name)) . '</h4>';
+
+                for ($i = 1; $i <= $participant_count; $i++) {
+                    echo '<p><strong>' . esc_html(sprintf(__('Participant %d', 'tbw'), $i)) . '</strong></p>';
+
+                    woocommerce_form_field(
+                        "tbw_participants[{$cart_item_key}][{$i}][name]",
+                        [
+                            'type' => 'text',
+                            'class' => ['form-row-wide'],
+                            'label' => sprintf(__('Participant %d Name', 'tbw'), $i),
+                            'required' => true,
+                        ],
+                        $checkout->get_value("tbw_participants[{$cart_item_key}][{$i}][name]")
+                    );
+
+                    woocommerce_form_field(
+                        "tbw_participants[{$cart_item_key}][{$i}][email]",
+                        [
+                            'type' => 'email',
+                            'class' => ['form-row-first'],
+                            'label' => sprintf(__('Participant %d Email', 'tbw'), $i),
+                            'required' => true,
+                        ],
+                        $checkout->get_value("tbw_participants[{$cart_item_key}][{$i}][email]")
+                    );
+
+                    woocommerce_form_field(
+                        "tbw_participants[{$cart_item_key}][{$i}][phone]",
+                        [
+                            'type' => 'text',
+                            'class' => ['form-row-last'],
+                            'label' => sprintf(__('Participant %d Phone', 'tbw'), $i),
+                            'required' => true,
+                        ],
+                        $checkout->get_value("tbw_participants[{$cart_item_key}][{$i}][phone]")
+                    );
+
+                    woocommerce_form_field(
+                        "tbw_participants[{$cart_item_key}][{$i}][age]",
+                        [
+                            'type' => 'number',
+                            'class' => ['form-row-wide'],
+                            'label' => sprintf(__('Participant %d Age', 'tbw'), $i),
+                            'required' => true,
+                            'custom_attributes' => [
+                                'min' => '0',
+                                'step' => '1',
+                            ],
+                        ],
+                        $checkout->get_value("tbw_participants[{$cart_item_key}][{$i}][age]")
+                    );
+                }
+            }
+
+            echo '</div>';
+        }
+
+        public function validate_checkout_participant_fields(array $data, WP_Error $errors): void
+        {
+            if (! WC()->cart instanceof WC_Cart) {
+                return;
+            }
+
+            $posted = isset($_POST['tbw_participants']) && is_array($_POST['tbw_participants']) ? wp_unslash($_POST['tbw_participants']) : [];
+
+            foreach (WC()->cart->get_cart() as $cart_item_key => $cart_item) {
+                $participant_count = isset($cart_item[self::CART_PARTICIPANT_COUNT_KEY]) ? absint($cart_item[self::CART_PARTICIPANT_COUNT_KEY]) : 0;
+                if ($participant_count < 1) {
+                    continue;
+                }
+
+                for ($i = 1; $i <= $participant_count; $i++) {
+                    $row = isset($posted[$cart_item_key][$i]) && is_array($posted[$cart_item_key][$i]) ? $posted[$cart_item_key][$i] : [];
+
+                    $name = isset($row['name']) ? trim((string) $row['name']) : '';
+                    $email = isset($row['email']) ? trim((string) $row['email']) : '';
+                    $phone = isset($row['phone']) ? trim((string) $row['phone']) : '';
+                    $age = isset($row['age']) ? absint($row['age']) : 0;
+
+                    if ('' === $name || '' === $email || '' === $phone || $age <= 0 || ! is_email($email)) {
+                        $errors->add(
+                            'tbw_participant_fields',
+                            sprintf(__('Please complete valid details for Participant %d.', 'tbw'), $i)
+                        );
+
+                        return;
+                    }
+                }
             }
         }
 
@@ -335,42 +516,35 @@ if (! class_exists('TBW_Tour_Booking_Plugin')) {
                 $item->add_meta_data(__('Tour End', 'tbw'), $values['tbw_tour_end_date'], true);
             }
 
-            if (isset($values['tbw_max_persons'])) {
-                $item->add_meta_data(__('Accommodate Persons (Max)', 'tbw'), (string) absint($values['tbw_max_persons']), true);
-            }
-        }
-
-        public function validate_person_capacity(bool $passed, int $product_id, int $quantity): bool
-        {
-            $product = wc_get_product($product_id);
-            if (! $product instanceof WC_Product) {
-                return $passed;
+            if (isset($values[self::CART_PARTICIPANT_COUNT_KEY])) {
+                $item->add_meta_data(__('Participants', 'tbw'), (string) absint($values[self::CART_PARTICIPANT_COUNT_KEY]), true);
             }
 
-            $max_persons = (int) $product->get_meta(self::META_MAX_PERSONS, true);
-            if ($max_persons <= 0) {
-                return $passed;
+            $posted = isset($_POST['tbw_participants']) && is_array($_POST['tbw_participants']) ? wp_unslash($_POST['tbw_participants']) : [];
+            if (! isset($posted[$cart_item_key]) || ! is_array($posted[$cart_item_key])) {
+                return;
             }
 
-            $existing_quantity = 0;
-            if (WC()->cart instanceof WC_Cart) {
-                $quantities = WC()->cart->get_cart_item_quantities();
-                $existing_quantity = isset($quantities[$product_id]) ? (int) $quantities[$product_id] : 0;
-            }
+            foreach ($posted[$cart_item_key] as $index => $participant) {
+                if (! is_array($participant)) {
+                    continue;
+                }
 
-            if (($existing_quantity + $quantity) > $max_persons) {
-                wc_add_notice(
-                    sprintf(
-                        __('Only %d travelers can be accommodated for this tour.', 'tbw'),
-                        $max_persons
-                    ),
-                    'error'
+                $name = isset($participant['name']) ? sanitize_text_field($participant['name']) : '';
+                $email = isset($participant['email']) ? sanitize_email($participant['email']) : '';
+                $phone = isset($participant['phone']) ? sanitize_text_field($participant['phone']) : '';
+                $age = isset($participant['age']) ? absint($participant['age']) : 0;
+
+                if ('' === $name && '' === $email && '' === $phone && 0 === $age) {
+                    continue;
+                }
+
+                $item->add_meta_data(
+                    sprintf(__('Participant %d', 'tbw'), absint($index)),
+                    sprintf('Name: %1$s | Email: %2$s | Phone: %3$s | Age: %4$d', $name, $email, $phone, $age),
+                    true
                 );
-
-                return false;
             }
-
-            return $passed;
         }
 
         private function is_room_selection_enabled(int $product_id): bool
